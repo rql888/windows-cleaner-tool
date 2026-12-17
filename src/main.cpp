@@ -36,7 +36,7 @@ HWND g_list = nullptr;
 HWND g_search = nullptr;
 HWND g_detail = nullptr;
 HWND g_hideDoNotDelete = nullptr;
-const wchar_t* APP_VERSION = L"1.2";
+const wchar_t* APP_VERSION = L"1.3";
 const UINT WM_UNINSTALL_DONE = WM_APP + 1;
 std::vector<App> g_apps;
 std::vector<App> g_filtered;
@@ -228,7 +228,7 @@ void ScanApps() {
         return Lower(a.name) < Lower(b.name);
     });
     RefreshList();
-    std::wstring msg = L"扫描完成，共找到 " + std::to_wstring(g_apps.size()) + L" 个软件，当前显示 " + std::to_wstring(g_filtered.size()) + L" 个。\r\n“不要删”的软件默认隐藏；取消勾选“隐藏不要删”可以显示。黄色谨慎，绿色一般可卸载，紫色疑似残留。";
+    std::wstring msg = L"扫描完成，共找到 " + std::to_wstring(g_apps.size()) + L" 个软件，当前显示 " + std::to_wstring(g_filtered.size()) + L" 个。\r\n“不要删”的软件默认隐藏；取消勾选“隐藏”可以显示。黄色谨慎，绿色一般可卸载，紫色疑似残留。";
     SetWindowTextW(g_detail, msg.c_str());
 }
 
@@ -414,7 +414,7 @@ void CheckForUpdate(HWND hwnd) {
     SetWindowTextW(g_detail, L"正在检查更新……");
     std::string versionText;
     if (!HttpDownload(L"https://raw.githubusercontent.com/rql888/windows-cleaner-tool/main/version.txt", versionText)) {
-        MessageBoxW(hwnd, L"检查更新失败，可能是网络不通。\r\n稍后再点一次“检查更新”试试。", L"检查更新", MB_OK | MB_ICONWARNING);
+        MessageBoxW(hwnd, L"检查更新失败，可能是网络不通。\r\n稍后再点一次“更新”试试。", L"检查更新", MB_OK | MB_ICONWARNING);
         return;
     }
     std::wstring latest = Utf8ToWide(versionText);
@@ -481,36 +481,36 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CREATE: {
         HFONT font = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        std::wstring titleText = std::wstring(L"Windows 系统清理与软件卸载工具  v") + APP_VERSION;
+        std::wstring titleText = std::wstring(L"软件清理工具  v") + APP_VERSION;
         HWND title = CreateWindowExW(0, L"STATIC", titleText.c_str(),
             WS_CHILD | WS_VISIBLE, 16, 10, 620, 30, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(title, WM_SETFONT, (WPARAM)font, TRUE);
-        MakeButton(hwnd, L"创建还原点", 1080, 8, 120, ID_RESTORE_POINT);
-        MakeButton(hwnd, L"检查更新", 1210, 8, 120, ID_CHECK_UPDATE);
+        MakeButton(hwnd, L"还原", 1140, 8, 80, ID_RESTORE_POINT);
+        MakeButton(hwnd, L"更新", 1230, 8, 80, ID_CHECK_UPDATE);
 
-        HWND note = CreateWindowExW(0, L"STATIC", L"“不要删”的软件默认隐藏。黄色谨慎，绿色一般可卸载，紫色疑似残留。卸载完成后会自动刷新列表。",
+        HWND note = CreateWindowExW(0, L"STATIC", L"黄色谨慎，绿色可卸载，紫色残留。卸载后自动刷新。",
             WS_CHILD | WS_VISIBLE, 16, 42, 1180, 24, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(note, WM_SETFONT, (WPARAM)font, TRUE);
 
         g_search = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
             16, 72, 220, 36, hwnd, (HMENU)(INT_PTR)ID_SEARCH, GetModuleHandleW(nullptr), nullptr);
-        SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索软件名或发布者");
+        SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索");
         SendMessageW(g_search, WM_SETFONT, (WPARAM)font, TRUE);
 
-        HWND refreshBtn = CreateWindowExW(0, L"BUTTON", L"↻ 刷新列表", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            246, 68, 150, 42, hwnd, (HMENU)(INT_PTR)ID_REFRESH, GetModuleHandleW(nullptr), nullptr);
+        HWND refreshBtn = CreateWindowExW(0, L"BUTTON", L"刷新", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            246, 68, 90, 42, hwnd, (HMENU)(INT_PTR)ID_REFRESH, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(refreshBtn, WM_SETFONT, (WPARAM)font, TRUE);
 
-        g_hideDoNotDelete = CreateWindowExW(0, L"BUTTON", L"隐藏不要删", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            406, 72, 130, 34, hwnd, (HMENU)(INT_PTR)ID_HIDE_DO_NOT_DELETE, GetModuleHandleW(nullptr), nullptr);
+        g_hideDoNotDelete = CreateWindowExW(0, L"BUTTON", L"隐藏", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+            346, 72, 80, 34, hwnd, (HMENU)(INT_PTR)ID_HIDE_DO_NOT_DELETE, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_hideDoNotDelete, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g_hideDoNotDelete, WM_SETFONT, (WPARAM)font, TRUE);
 
-        MakeButton(hwnd, L"卸载选中软件", 546, 72, 140, ID_UNINSTALL);
-        MakeButton(hwnd, L"打开安装位置", 696, 72, 140, ID_OPEN_FOLDER);
-        MakeButton(hwnd, L"清理临时文件", 846, 72, 140, ID_CLEAN_TEMP);
-        MakeButton(hwnd, L"清空回收站", 996, 72, 120, ID_EMPTY_RECYCLE);
-        MakeButton(hwnd, L"扫描其他盘便携软件", 1126, 72, 200, ID_SCAN_PORTABLE);
+        MakeButton(hwnd, L"卸载", 436, 72, 90, ID_UNINSTALL);
+        MakeButton(hwnd, L"位置", 536, 72, 90, ID_OPEN_FOLDER);
+        MakeButton(hwnd, L"清理", 636, 72, 90, ID_CLEAN_TEMP);
+        MakeButton(hwnd, L"回收", 736, 72, 90, ID_EMPTY_RECYCLE);
+        MakeButton(hwnd, L"扫描", 836, 72, 90, ID_SCAN_PORTABLE);
 
         g_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
@@ -518,7 +518,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
         SendMessageW(g_list, WM_SETFONT, (WPARAM)font, TRUE);
 
-        const wchar_t* cols[] = {L"建议", L"软件名称", L"盘符", L"大小", L"版本", L"发布者", L"安装位置"};
+        const wchar_t* cols[] = {L"建议", L"软件", L"盘符", L"大小", L"版本", L"发布者", L"位置"};
         int widths[] = {110, 330, 70, 110, 130, 220, 340};
         for (int i = 0; i < 7; ++i) {
             LVCOLUMNW col = {};
@@ -646,7 +646,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_apps.clear();
             ScanPortableFolder(path, 0);
             RefreshList();
-            std::wstring msg = L"扫描完成，找到 " + std::to_wstring(g_apps.size()) + L" 个便携程序。点“打开安装位置”可以定位文件。";
+            std::wstring msg = L"扫描完成，找到 " + std::to_wstring(g_apps.size()) + L" 个便携程序。点“位置”可以定位文件。";
             SetWindowTextW(g_detail, msg.c_str());
             return 0;
         }
@@ -734,7 +734,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.lpszClassName = L"WindowsCleanerWindow";
     RegisterClassW(&wc);
 
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Windows 系统清理与软件卸载工具",
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"软件清理工具",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1370, 820,
         nullptr, nullptr, hInstance, nullptr);
     ShowWindow(g_hwnd, nCmdShow);
