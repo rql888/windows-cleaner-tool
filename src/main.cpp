@@ -36,11 +36,13 @@ HWND g_list = nullptr;
 HWND g_search = nullptr;
 HWND g_detail = nullptr;
 HWND g_hideDoNotDelete = nullptr;
-const wchar_t* APP_VERSION = L"1.3";
+const wchar_t* APP_VERSION = L"1.4";
 const UINT WM_UNINSTALL_DONE = WM_APP + 1;
 std::vector<App> g_apps;
 std::vector<App> g_filtered;
 bool g_portableMode = false;
+App g_lastUninstalled;
+bool g_hasLastUninstalled = false;
 
 enum ControlId {
     ID_REFRESH = 1001,
@@ -53,7 +55,8 @@ enum ControlId {
     ID_SEARCH,
     ID_LIST,
     ID_HIDE_DO_NOT_DELETE,
-    ID_CHECK_UPDATE
+    ID_CHECK_UPDATE,
+    ID_RESIDUE
 };
 
 std::wstring Lower(std::wstring s) {
@@ -476,6 +479,163 @@ void CheckForUpdate(HWND hwnd) {
     PostQuitMessage(0);
 }
 
+
+struct ResidueItem {
+    std::wstring kind;
+    std::wstring path;
+    HKEY hive = nullptr;
+    std::wstring regPath;
+    std::wstring valueName;
+};
+
+bool PathExists(const std::wstring& path) {
+    return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool RecyclePath(const std::wstring& path) {
+    std::wstring from = path;
+    from.push_back(L'\0');
+    from.push_back(L'\0');
+    SHFILEOPSTRUCTW op = {};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+void ScanResidueRegistry(HKEY hive, const wchar_t* path, const App& app, std::vector<ResidueItem>& items) {
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(hive, path, 0, KEY_READ, &root) != ERROR_SUCCESS) return;
+    std::wstring appName = Lower(app.name);
+    DWORD index = 0;
+    wchar_t subName[512];
+    while (true) {
+        DWORD len = 512;
+        if (RegEnumKeyExW(root, index++, subName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        HKEY sub = nullptr;
+        if (RegOpenKeyExW(root, subName, 0, KEY_READ, &sub) != ERROR_SUCCESS) continue;
+        std::wstring display = RegString(sub, L"DisplayName");
+        std::wstring location = RegString(sub, L"InstallLocation");
+        bool match = !display.empty() && (Lower(display) == appName || Lower(display).find(appName) != std::wstring::npos);
+        if (!match && !app.location.empty() && !location.empty() && Lower(location) == Lower(app.location)) match = true;
+        if (match) {
+            ResidueItem item;
+            item.kind = L"注册表";
+            item.path = display.empty() ? subName : display;
+            item.hive = hive;
+            item.regPath = std::wstring(path) + L"\\" + subName;
+            items.push_back(item);
+        }
+        RegCloseKey(sub);
+    }
+    RegCloseKey(root);
+}
+
+void ScanResidueRunKey(HKEY hive, const App& app, std::vector<ResidueItem>& items) {
+    const wchar_t* path = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(hive, path, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
+    DWORD index = 0;
+    while (true) {
+        wchar_t name[512];
+        DWORD nameLen = 512;
+        wchar_t value[4096];
+        DWORD valueLen = sizeof(value);
+        DWORD type = 0;
+        LONG r = RegEnumValueW(key, index++, name, &nameLen, nullptr, &type, reinterpret_cast<LPBYTE>(value), &valueLen);
+        if (r != ERROR_SUCCESS) break;
+        if (type != REG_SZ && type != REG_EXPAND_SZ) continue;
+        value[4095] = L'\0';
+        std::wstring text = Lower(std::wstring(name) + L" " + value);
+        bool match = text.find(Lower(app.name)) != std::wstring::npos;
+        if (!match && !app.location.empty() && text.find(Lower(app.location)) != std::wstring::npos) match = true;
+        if (match) {
+            ResidueItem item;
+            item.kind = L"启动项";
+            item.path = name;
+            item.hive = hive;
+            item.regPath = path;
+            item.valueName = name;
+            items.push_back(item);
+        }
+    }
+    RegCloseKey(key);
+}
+
+std::vector<ResidueItem> ScanResidue(const App& app) {
+    std::vector<ResidueItem> items;
+    const wchar_t* uninstallPaths[] = {
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    };
+    for (auto path : uninstallPaths) {
+        ScanResidueRegistry(HKEY_LOCAL_MACHINE, path, app, items);
+        ScanResidueRegistry(HKEY_CURRENT_USER, path, app, items);
+    }
+    ScanResidueRunKey(HKEY_LOCAL_MACHINE, app, items);
+    ScanResidueRunKey(HKEY_CURRENT_USER, app, items);
+    std::vector<std::wstring> folders;
+    if (!app.location.empty()) folders.push_back(app.location);
+    std::wstring local = Env(L"LOCALAPPDATA");
+    std::wstring roaming = Env(L"APPDATA");
+    std::wstring programData = Env(L"ProgramData");
+    for (auto base : {local, roaming, programData}) {
+        if (base.empty()) continue;
+        if (!app.name.empty()) folders.push_back(base + L"\\" + app.name);
+        if (!app.publisher.empty() && Lower(app.publisher) != L"microsoft") folders.push_back(base + L"\\" + app.publisher + L"\\" + app.name);
+    }
+    std::set<std::wstring> seen;
+    for (auto& folder : folders) {
+        std::wstring key = Lower(folder);
+        if (seen.count(key)) continue;
+        seen.insert(key);
+        if (PathExists(folder)) {
+            ResidueItem item;
+            item.kind = L"文件夹";
+            item.path = folder;
+            items.push_back(item);
+        }
+    }
+    return items;
+}
+
+void CleanResidue(HWND hwnd, const App& app) {
+    auto items = ScanResidue(app);
+    if (items.empty()) {
+        MessageBoxW(hwnd, L"没有发现残留，已经删干净了。", L"残留", MB_OK | MB_ICONINFORMATION);
+        SetWindowTextW(g_detail, L"残留扫描完成：没有发现残留。");
+        return;
+    }
+    std::wstring text = L"发现 " + std::to_wstring(items.size()) + L" 处残留：\r\n\r\n";
+    for (size_t i = 0; i < items.size() && i < 20; ++i) {
+        text += L"【" + items[i].kind + L"】" + items[i].path + L"\r\n";
+    }
+    if (items.size() > 20) text += L"……\r\n";
+    text += L"\r\n确定全部删除吗？\r\n文件夹会先移到回收站，注册表和启动项会直接删除。";
+    if (MessageBoxW(hwnd, text.c_str(), L"发现残留", MB_YESNO | MB_ICONWARNING) != IDYES) return;
+    int ok = 0, fail = 0;
+    for (auto& item : items) {
+        bool done = false;
+        if (item.kind == L"文件夹") {
+            done = RecyclePath(item.path);
+        } else if (item.kind == L"启动项") {
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(item.hive, item.regPath.c_str(), 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+                done = RegDeleteValueW(key, item.valueName.c_str()) == ERROR_SUCCESS;
+                RegCloseKey(key);
+            }
+        } else {
+            done = RegDeleteTreeW(item.hive, item.regPath.c_str()) == ERROR_SUCCESS;
+        }
+        if (done) ++ok; else ++fail;
+    }
+    ScanApps();
+    std::wstring result = L"残留清理完成：成功 " + std::to_wstring(ok) + L" 处";
+    if (fail > 0) result += L"，失败 " + std::to_wstring(fail) + L" 处。失败的可能是权限不够，右键本工具以管理员身份运行后再点“残留”";
+    result += L"。";
+    MessageBoxW(hwnd, result.c_str(), L"残留", MB_OK | (fail ? MB_ICONWARNING : MB_ICONINFORMATION));
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE: {
@@ -511,6 +671,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         MakeButton(hwnd, L"清理", 636, 72, 90, ID_CLEAN_TEMP);
         MakeButton(hwnd, L"回收", 736, 72, 90, ID_EMPTY_RECYCLE);
         MakeButton(hwnd, L"扫描", 836, 72, 90, ID_SCAN_PORTABLE);
+        MakeButton(hwnd, L"残留", 936, 72, 90, ID_RESIDUE);
 
         g_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
@@ -538,7 +699,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_UNINSTALL_DONE: {
         ScanApps();
-        if (wParam) MessageBoxW(hwnd, L"卸载程序已结束，列表已经自动刷新。\r\n如果软件还在列表里，可能是卸载没有完成，或需要重启电脑后再看。", L"已刷新", MB_OK | MB_ICONINFORMATION);
+        if (wParam) {
+            MessageBoxW(hwnd, L"卸载完成，列表已经自动刷新。\r\n接下来自动扫描注册表和文件夹残留。", L"完成", MB_OK | MB_ICONINFORMATION);
+            if (g_hasLastUninstalled) CleanResidue(hwnd, g_lastUninstalled);
+        }
         else MessageBoxW(hwnd, L"打开卸载程序失败，列表已经自动刷新。\r\n请右键本工具，选择以管理员身份运行后再试。", L"失败", MB_OK | MB_ICONERROR);
         return 0;
     }
@@ -585,6 +749,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             std::wstring text = L"确定要卸载“" + app->name + L"”吗？\r\n\r\n建议等级：" + app->risk + L"\r\n" + app->reason + L"\r\n\r\n接下来会打开软件自带的官方卸载程序。";
             if (MessageBoxW(hwnd, text.c_str(), L"确认卸载", MB_YESNO | MB_ICONWARNING) != IDYES) return 0;
             if (app->risk == L"谨慎" && MessageBoxW(hwnd, L"这是“谨慎”类软件。再次确认：你确定以后不用它了吗？", L"再次确认", MB_YESNO | MB_ICONWARNING) != IDYES) return 0;
+            g_lastUninstalled = *app;
+            g_hasLastUninstalled = true;
             UninstallJob* job = new UninstallJob{hwnd, app->uninstall};
             HANDLE thread = CreateThread(nullptr, 0, UninstallThread, job, 0, nullptr);
             if (!thread) {
@@ -606,6 +772,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             } else {
                 ShellExecuteW(hwnd, L"open", app->location.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
+            return 0;
+        }
+        if (id == ID_RESIDUE) {
+            App* app = SelectedApp();
+            if (app) CleanResidue(hwnd, *app);
+            else if (g_hasLastUninstalled) CleanResidue(hwnd, g_lastUninstalled);
+            else MessageBoxW(hwnd, L"请先选中一个软件，或先卸载一个软件。", L"残留", MB_OK | MB_ICONINFORMATION);
             return 0;
         }
         if (id == ID_CLEAN_TEMP) {
@@ -706,8 +879,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
             HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, ID_UNINSTALL, L"卸载这个软件");
-            AppendMenuW(menu, MF_STRING, ID_OPEN_FOLDER, L"打开安装位置");
+            AppendMenuW(menu, MF_STRING, ID_UNINSTALL, L"卸载");
+            AppendMenuW(menu, MF_STRING, ID_OPEN_FOLDER, L"位置");
             TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(menu);
             return 0;
