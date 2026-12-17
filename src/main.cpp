@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winhttp.h>
+#include <wincrypt.h>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -411,12 +412,13 @@ int CompareVersions(const std::wstring& a, const std::wstring& b) {
 
 void CheckForUpdate(HWND hwnd) {
     SetWindowTextW(g_detail, L"正在检查更新……");
-    std::string json;
-    if (!HttpDownload(L"https://api.github.com/repos/rql888/windows-cleaner-tool/releases/latest", json)) {
-        MessageBoxW(hwnd, L"检查更新失败，可能是网络不通，或新版还没有发布。\r\n稍后再点一次“检查更新”试试。", L"检查更新", MB_OK | MB_ICONWARNING);
+    std::string versionText;
+    if (!HttpDownload(L"https://raw.githubusercontent.com/rql888/windows-cleaner-tool/main/version.txt", versionText)) {
+        MessageBoxW(hwnd, L"检查更新失败，可能是网络不通。\r\n稍后再点一次“检查更新”试试。", L"检查更新", MB_OK | MB_ICONWARNING);
         return;
     }
-    std::wstring latest = Utf8ToWide(JsonStringAfter(json, "tag_name"));
+    std::wstring latest = Utf8ToWide(versionText);
+    latest.erase(std::remove_if(latest.begin(), latest.end(), [](wchar_t c){ return c == L' ' || c == L'\r' || c == L'\n' || c == L'\t'; }), latest.end());
     if (!latest.empty() && (latest[0] == L'v' || latest[0] == L'V')) latest = latest.substr(1);
     if (latest.empty() || CompareVersions(latest, APP_VERSION) <= 0) {
         std::wstring text = std::wstring(L"已经是最新版本 v") + APP_VERSION + L"，不用更新。";
@@ -424,20 +426,26 @@ void CheckForUpdate(HWND hwnd) {
         SetWindowTextW(g_detail, text.c_str());
         return;
     }
-    size_t assetPos = json.find("WindowsCleaner.exe");
-    std::string downloadUrl = JsonStringAfter(json, "browser_download_url", assetPos == std::string::npos ? 0 : assetPos);
-    if (downloadUrl.empty()) {
-        MessageBoxW(hwnd, L"发现新版，但没有找到下载文件。请告诉小美处理。", L"检查更新", MB_OK | MB_ICONWARNING);
-        return;
-    }
     std::wstring text = L"发现新版本 v" + latest + L"（当前 v" + APP_VERSION + L"）。\r\n现在自动下载并更新吗？更新后工具会自动重新打开。";
     if (MessageBoxW(hwnd, text.c_str(), L"有新版本", MB_YESNO | MB_ICONINFORMATION) != IDYES) return;
     SetWindowTextW(g_detail, L"正在下载新版……");
-    std::string data;
-    if (!HttpDownload(Utf8ToWide(downloadUrl), data) || data.size() < 100000 || data[0] != 'M' || data[1] != 'Z') {
+    std::string encoded;
+    if (!HttpDownload(L"https://raw.githubusercontent.com/rql888/windows-cleaner-tool/main/release/WindowsCleaner.exe.b64", encoded) || encoded.size() < 100000) {
         MessageBoxW(hwnd, L"下载新版失败，请检查网络后重试。", L"更新失败", MB_OK | MB_ICONERROR);
         return;
     }
+    DWORD decodedSize = 0;
+    if (!CryptStringToBinaryA(encoded.c_str(), (DWORD)encoded.size(), CRYPT_STRING_BASE64, nullptr, &decodedSize, nullptr, nullptr) || decodedSize < 100000) {
+        MessageBoxW(hwnd, L"新版文件不完整，更新已取消。", L"更新失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+    std::string data(decodedSize, '\0');
+    if (!CryptStringToBinaryA(encoded.c_str(), (DWORD)encoded.size(), CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(&data[0]), &decodedSize, nullptr, nullptr) ||
+        data[0] != 'M' || data[1] != 'Z') {
+        MessageBoxW(hwnd, L"新版文件不完整，更新已取消。", L"更新失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+    data.resize(decodedSize);
     wchar_t tempDir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDir);
     std::wstring newExe = std::wstring(tempDir) + L"WindowsCleaner_new.exe";
